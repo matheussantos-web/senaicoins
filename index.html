@@ -24,6 +24,13 @@
         }
     </script>
 
+<!-- Tailwind para CSS -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <!-- Fonte Inter do Google -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <!-- Phosphor Icons para ícones modernos -->
+    <script src="https://unpkg.com/@phosphor-icons/web"></script>
+
     <!-- Vue.js 3 via CDN -->
     <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
 
@@ -222,12 +229,13 @@
     <script>
         const { createApp, ref, computed, onMounted } = Vue
 
+        const supabaseUrl = 'https://eempgprspimlhzlofvjx.supabase.co'
+        const supabaseKey = 'sb_publishable_H8eepB7xyJndr_TdsvuiVw_pJbsPC5k'
+        const supa = createClient(supabaseUrl, supabaseKey)
+
         createApp({
             setup() {
-                const baseUrl = "https://onlinestorage.you.tec.br/api"
-                const bucket = "senai"
-                const key = "coinsnew"
-                const historyKey = "coin-history"
+                <!-- Configurações Firebase já estão no script no final da página -->
 
                 const usuarios = ref([])
                 const alunosComCurriculo = computed(() => usuarios.value.map(usuario => usuario.nome))
@@ -254,9 +262,7 @@
                 }
 
                 async function mensagemErroApi(resposta) {
-                    const erroPadrao = resposta.status === 404
-                        ? "Rota /api/salvar não encontrada. O Live Server não executa a função da Vercel; use `vercel dev` ou o site publicado."
-                        : "Falha ao salvar (HTTP " + resposta.status + ")."
+                    const erroPadrao = "Falha na operação de salvamento."
                     try {
                         const dados = await resposta.json()
                         return dados.erro || erroPadrao
@@ -298,57 +304,56 @@
 
                 function selecionarAluno(aluno) { alunoAlterar.value = aluno }
 
-                async function buscarMoedas() {
-                    const r = await fetch(baseUrl + "/getkey/" + bucket + "/" + key, { headers: { "Accept": "application/json" } })
-                    if (!r.ok) throw new Error("Não foi possível carregar os saldos.")
-                    const d = await r.json()
-                    if (!Array.isArray(d.value?.usuarios) || d.value.usuarios.some(usuario =>
-                        !usuario || typeof usuario.nome !== "string" || !Number.isFinite(usuario.coins)
-                    )) {
-                        throw new Error("A lista de usuários no armazenamento está em um formato inválido.")
-                    }
-                    usuarios.value = d.value.usuarios
+                async function carregarAlunos() {
+                    const { data, error } = await supa
+                        .from('aluno');
+                    const lista = [];
+                    snapshot.forEach(doc => {
+                        const data = doc.data();
+                        lista.push({
+                            id: doc.id,
+                            nome: data.nome,
+                            coins: data.coins || 0
+                        });
+                    });
+                    usuarios.value = lista;
                 }
 
-                async function buscarHistorico() {
-                    const r = await fetch(baseUrl + "/getkey/" + bucket + "/" + historyKey, { headers: { "Accept": "application/json" } })
-                    if (r.status === 404) { historico.value = {}; return }
-                    if (!r.ok) throw new Error("Não foi possível consultar o histórico.")
-                    const d = await r.json()
-                    if (d.value !== undefined && d.value !== null && (typeof d.value !== "object" || Array.isArray(d.value))) {
-                        throw new Error("O histórico salvo está em um formato inválido.")
+                async function carregarHistorico() {
+                    const snapshot = await COLECAO_HISTORICO.get();
+                    const hist = {};
+                    snapshot.forEach(doc => {
+                        const data = doc.data();
+                        const aluno = data.aluno;
+                        if (!hist[aluno]) hist[aluno] = [];
+                        hist[aluno].push({
+                            id: doc.id,
+                            data: data.data ? data.data.toDate() : new Date(),
+                            operacao: data.operacao,
+                            variacao: data.variacao,
+                            descricao: data.descricao || ""
+                        });
+                    });
+                    for (const aluno in hist) {
+                        hist[aluno].sort((a, b) => new Date(b.data) - new Date(a.data));
                     }
-                    historico.value = d.value || {}
+                    historico.value = hist;
                 }
 
                 async function salvarMovimentacao(aluno, operacao, variacao, descricao) {
-                    const registro = {
-                        id: Date.now() + "-" + Math.random().toString(36).slice(2, 8),
-                        data: new Date().toISOString(),
-                        operacao,
-                        variacao,
-                        descricao
-                    }
-                    const dadosHistorico = {
-                        ...historico.value,
-                        [aluno]: [registro, ...(Array.isArray(historico.value[aluno]) ? historico.value[aluno] : [])]
-                    }
-                    const r = await fetch('/api/salvar', {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ senhaDigitada: adminAuth.value, bucket, key: historyKey, value: dadosHistorico })
+                    await COLECAO_HISTORICO.add({
+                        aluno: aluno,
+                        data: firebase.firestore.FieldValue.serverTimestamp(),
+                        operacao: operacao,
+                        variacao: variacao,
+                        descricao: descricao || ""
                     })
-                    if (!r.ok) {
-                        const err = await r.json().catch(() => ({}))
-                        throw new Error(err.erro || "Não foi possível salvar o histórico.")
-                    }
-                    historico.value = dadosHistorico
                 }
 
                 async function atualizarTudo() {
                     carregando.value = true; exibirMensagem("Sincronizando...", "info")
                     try {
-                        await buscarMoedas(); await buscarHistorico()
+                        await carregarAlunos(); await carregarHistorico()
                         exibirMensagem("Dados atualizados!", "sucesso")
                     } catch (e) {
                         console.error(e)
@@ -365,32 +370,29 @@
                     const descricao = descricaoMovimentacao.value
                     carregando.value = true; exibirMensagem("Atualizando saldo...", "info")
                     try {
-                        await buscarHistorico()
+                        await carregarHistorico()
                     } catch (e) {
                         exibirMensagem(e.message + " Nenhum ponto foi alterado.", "erro")
                         carregando.value = false
                         return
                     }
                     try {
-                        await buscarMoedas()
+                        await carregarAlunos()
                         const indiceUsuario = usuarios.value.findIndex(usuario => usuario.nome === aluno)
                         if (indiceUsuario < 0) throw new Error("Aluno não encontrado na lista de usuários.")
                         const usuariosAtualizados = usuarios.value.map(usuario => ({ ...usuario }))
                         const atual = usuariosAtualizados[indiceUsuario].coins
                         const novo = tipo === 'somar' ? atual + valor : Math.max(0, atual - valor)
                         usuariosAtualizados[indiceUsuario].coins = novo
-                        const r = await fetch('/api/salvar', { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ senhaDigitada: adminAuth.value, bucket, key, value: { usuarios: usuariosAtualizados } }) })
-                        if (r.ok) {
-                            salvarSenhaSeNecessario(); usuarios.value = usuariosAtualizados
-                            const d = novo - atual
-                            try {
-                                await salvarMovimentacao(aluno, tipo, d, descricao)
-                                descricaoMovimentacao.value = ""
-                                exibirMensagem(aluno + ": " + novo + " S-Coins (" + (d > 0 ? "+" : "") + d + ")", "sucesso")
-                            } catch (e) {
-                                exibirMensagem("Saldo atualizado, mas o histórico não foi salvo: " + e.message, "erro")
-                            }
-                        } else { exibirMensagem(await mensagemErroApi(r), "erro") }
+                        salvarSenhaSeNecessario(); usuarios.value = usuariosAtualizados
+                        const d = novo - atual
+                        try {
+                            await salvarMovimentacao(aluno, tipo, d, descricao)
+                            descricaoMovimentacao.value = ""
+                            exibirMensagem(aluno + ": " + novo + " S-Coins (" + (d > 0 ? "+" : "") + d + ")", "sucesso")
+                        } catch (e) {
+                            exibirMensagem("Saldo atualizado, mas o histórico não foi salvo: " + e.message, "erro")
+                        }
                     } catch (e) { exibirMensagem("Erro de conexao.", "erro") }
                     finally { carregando.value = false }
                 }
@@ -402,31 +404,26 @@
                     const descricao = descricaoMovimentacao.value
                     carregando.value = true; exibirMensagem("Zerando saldo...", "info")
                     try {
-                        await buscarHistorico()
+                        await carregarHistorico()
                     } catch (e) {
                         exibirMensagem(e.message + " Nenhum ponto foi alterado.", "erro")
                         carregando.value = false
                         return
                     }
                     try {
-                        await buscarMoedas()
+                        await carregarAlunos()
                         const indiceUsuario = usuarios.value.findIndex(usuario => usuario.nome === aluno)
                         if (indiceUsuario < 0) throw new Error("Aluno não encontrado na lista de usuários.")
                         const usuariosAtualizados = usuarios.value.map(usuario => ({ ...usuario }))
                         const variacao = -usuariosAtualizados[indiceUsuario].coins
                         usuariosAtualizados[indiceUsuario].coins = 0
-                        const r = await fetch('/api/salvar', { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ senhaDigitada: adminAuth.value, bucket, key, value: { usuarios: usuariosAtualizados } }) })
-                        if (r.ok) {
-                            salvarSenhaSeNecessario(); usuarios.value = usuariosAtualizados
-                            try {
-                                await salvarMovimentacao(aluno, "zerar", variacao, descricao)
-                                descricaoMovimentacao.value = ""
-                                exibirMensagem(aluno + " zerado!", "sucesso")
-                            } catch (e) {
-                                exibirMensagem("Saldo zerado, mas o histórico não foi salvo: " + e.message, "erro")
-                            }
-                        }
-                        else { exibirMensagem(await mensagemErroApi(r), "erro") }
+                        try {
+                        await salvarMovimentacao(aluno, "zerar", variacao, descricao)
+                        descricaoMovimentacao.value = ""
+                        exibirMensagem(aluno + " zerado!", "sucesso")
+                    } catch (e) {
+                        exibirMensagem("Saldo zerado, mas o histórico não foi salvo: " + e.message, "erro")
+                    }
                     } catch (e) { exibirMensagem("Erro de conexao.", "erro") }
                     finally { carregando.value = false }
                 }
