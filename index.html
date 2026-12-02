@@ -229,9 +229,16 @@
     <script>
         const { createApp, ref, computed, onMounted } = Vue
 
+        <!-- Supabase JS SDK will set window.supabase after loading -->
         const supabaseUrl = 'https://eempgprspimlhzlofvjx.supabase.co'
         const supabaseKey = 'sb_publishable_H8eepB7xyJndr_TdsvuiVw_pJbsPC5k'
-        const supa = createClient(supabaseUrl, supabaseKey)
+        // Initialize Supabase client after SDK loads
+        let supa = null
+        
+        // Try to initialize if supabase is already global (from CDN)
+        if (window.supabase) {
+            supa = window.supabase.createClient(supabaseUrl, supabaseKey)
+        }
 
         createApp({
             setup() {
@@ -305,45 +312,50 @@
                 function selecionarAluno(aluno) { alunoAlterar.value = aluno }
 
                 async function carregarAlunos() {
-                    const { data, error } = await supa
-                        .from('aluno');
-                    const lista = [];
-                    snapshot.forEach(doc => {
-                        const data = doc.data();
-                        lista.push({
-                            id: doc.id,
-                            nome: data.nome,
-                            coins: data.coins || 0
-                        });
-                    });
-                    usuarios.value = lista;
+                    // Garantir que supa esteja inicializado
+                    if (!supa && window.supabase) {
+                        supa = window.supabase.createClient(supabaseUrl, supabaseKey)
+                    }
+                    const { data, error } = await supa.from('aluno').select('*')
+                    const lista = []
+                    if (data) {
+                        data.forEach(doc => {
+                            lista.push({
+                                id: doc.id,
+                                nome: doc.nome,
+                                coins: doc.coins || 0
+                            })
+                        })
+                    }
+                    usuarios.value = lista
                 }
 
                 async function carregarHistorico() {
-                    const snapshot = await COLECAO_HISTORICO.get();
-                    const hist = {};
-                    snapshot.forEach(doc => {
-                        const data = doc.data();
-                        const aluno = data.aluno;
-                        if (!hist[aluno]) hist[aluno] = [];
-                        hist[aluno].push({
-                            id: doc.id,
-                            data: data.data ? data.data.toDate() : new Date(),
-                            operacao: data.operacao,
-                            variacao: data.variacao,
-                            descricao: data.descricao || ""
-                        });
-                    });
-                    for (const aluno in hist) {
-                        hist[aluno].sort((a, b) => new Date(b.data) - new Date(a.data));
+                    const { data, error } = await supa.from('historico').select('*')
+                    const hist = {}
+                    if (data) {
+                        data.forEach(doc => {
+                            const aluno = doc.aluno
+                            if (!hist[aluno]) hist[aluno] = []
+                            hist[aluno].push({
+                                id: doc.id,
+                                data: doc.data ? new Date(doc.data) : new Date(),
+                                operacao: doc.operacao,
+                                variacao: doc.variacao,
+                                descricao: doc.descricao || ""
+                            })
+                        })
                     }
-                    historico.value = hist;
+                    for (const aluno in hist) {
+                        hist[aluno].sort((a, b) => new Date(b.data) - new Date(a.data))
+                    }
+                    historico.value = hist
                 }
 
                 async function salvarMovimentacao(aluno, operacao, variacao, descricao) {
-                    await COLECAO_HISTORICO.add({
+                    await supa.from('historico').insert({
                         aluno: aluno,
-                        data: firebase.firestore.FieldValue.serverTimestamp(),
+                        data: new Date(),
                         operacao: operacao,
                         variacao: variacao,
                         descricao: descricao || ""
